@@ -1,0 +1,23 @@
+# Environment & Secrets (NEVER commit .env)
+.env
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+
+# Runtime Storage & Uploads
+storage/
+backend/uploads/
+backend/synthguard_db.json
+
+# Large Model Caches
+models/hf_cache/
+models/*.pth

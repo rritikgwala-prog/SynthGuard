@@ -1,0 +1,14 @@
+{
+  "verdict": "LIKELY_REAL",
+  "confidence": 26.7,
+  "risk_level": "LOW",
+  "fake_score": 0.2673,
+  "avg_fake_score": 0.2561,
+  "max_fake_score": 0.2842,
+  "suspicious_ratio": 0.0,
+  "frames_analyzed": 5,
+  "suspicious_frame_count": 0,
+  "suspicious_frames": [],
+  "model_name": "dima806/deepfake_vs_real_image_detection (ViT-B/16, HuggingFace, MIT)",
+  "device": "cuda"
+}

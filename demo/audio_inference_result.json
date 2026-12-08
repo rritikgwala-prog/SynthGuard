@@ -1,0 +1,10 @@
+{
+  "verdict": "UNCERTAIN",
+  "confidence": 59.3,
+  "fake_score": 0.4068,
+  "real_score": 0.5932,
+  "risk_level": "LOW",
+  "model_name": "AASIST",
+  "duration_sec": 10.0,
+  "device": "cuda"
+}
