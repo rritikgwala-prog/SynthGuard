@@ -6,7 +6,7 @@ import {
   FileBox, Clock, BadgeCheck, Sparkles, ArrowLeft
 } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_BASE = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
 
 export default function Results() {
   const { id } = useParams();

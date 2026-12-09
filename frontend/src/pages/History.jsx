@@ -4,7 +4,7 @@ import axios from 'axios';
 import { formatDistanceToNow } from 'date-fns';
 import { ShieldAlert, ShieldCheck, ShieldQuestion, FileVideo, FileAudio, ExternalLink, Trash2 } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_BASE = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
 
 function cleanFilename(name = '') {
   return name.replace(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_)+/i, '');
