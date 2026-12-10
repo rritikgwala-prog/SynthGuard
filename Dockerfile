@@ -36,8 +36,9 @@ ENV FFPROBE_PATH=ffprobe
 ENV ML_SERVICE_PORT=8001
 ENV ML_SERVICE_URL=http://127.0.0.1:8001
 ENV BACKEND_PORT=7860
+ENV CLOUD_LIGHTWEIGHT=true
 
 EXPOSE 7860
 
-# Start ML Service (8001) + Node Backend (7860 / $PORT)
-CMD sh -c "cd /app/ml_service && python main.py & cd /app/backend && BACKEND_PORT=${PORT:-7860} node src/server.js"
+# Start ML Service (with auto-restart) + Node Backend
+CMD sh -c "cd /app/ml_service && (while true; do python main.py; sleep 2; done) & cd /app/backend && BACKEND_PORT=${PORT:-7860} node src/server.js"

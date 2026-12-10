@@ -10,8 +10,8 @@ export default function Dashboard() {
   const [health, setHealth] = useState(null);
 
   useEffect(() => {
-    axios.get(`${API_BASE}/api/stats`).then(r => setStats(r.data)).catch(() => {});
-    axios.get(`${API_BASE}/api/health`).then(r => setHealth(r.data)).catch(() => {});
+    axios.get(`${API_BASE}/api/stats`, { timeout: 45000 }).then(r => setStats(r.data)).catch(() => {});
+    axios.get(`${API_BASE}/api/health`, { timeout: 45000 }).then(r => setHealth(r.data)).catch(() => {});
   }, []);
 
   const mlOk = health?.ml_service?.status === 'ok';

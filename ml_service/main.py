@@ -93,16 +93,30 @@ def _compute_verdict(score: float, media_type: str = "video") -> tuple[str, str,
     return verdict, risk, confidence
 
 
+def is_cloud_lightweight() -> bool:
+    return (
+        os.environ.get("CLOUD_LIGHTWEIGHT", "").lower() in ("1", "true", "yes")
+        or os.environ.get("RENDER", "").lower() == "true"
+    )
+
+
 @app.get("/health")
 async def health():
-    import torch
     from ai_consensus import is_consensus_enabled
+    lightweight = is_cloud_lightweight()
+    cuda_avail = False
+    gpu_label = "Cloud Lightweight (Mesh AI + C2PA)"
+    if not lightweight:
+        import torch
+        cuda_avail = torch.cuda.is_available()
+        gpu_label = torch.cuda.get_device_name(0) if cuda_avail else "CPU"
     return {
         "status": "ok",
         "service": "SynthGuard ML Service",
         "version": "2.0.0",
-        "cuda": torch.cuda.is_available(),
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
+        "cuda": cuda_avail,
+        "gpu": gpu_label,
+        "cloud_lightweight": lightweight,
         "gemini_consensus_enabled": is_consensus_enabled(),
         "mesh_consensus_enabled": bool(os.environ.get("MESH_API_KEY", "").strip()),
         "timestamp": datetime.now(timezone.utc).isoformat()
@@ -134,8 +148,8 @@ async def analyze_video(
         duration = info.get("duration", 0.0)
         provenance = get_provenance(str(upload_path), f"{mode}_video", media_info=info)
 
-        fps_extract = 1.5 if mode == "deep" else 1.0
-        max_cap = 20 if mode == "deep" else 10
+        fps_extract = 1.0 if is_cloud_lightweight() else (1.5 if mode == "deep" else 1.0)
+        max_cap = 8 if is_cloud_lightweight() else (20 if mode == "deep" else 10)
         max_frames = min(max_cap, max(3, int(max(duration, 1.0) * fps_extract)))
 
         frame_paths = extract_frames(
@@ -145,13 +159,54 @@ async def analyze_video(
         if not frame_paths:
             raise HTTPException(400, "No frames extracted from video")
 
-        vd = get_video_detector()
-        result = vd.analyze_video(frame_paths, fps_used=fps_extract, face_only=True)
+        if is_cloud_lightweight():
+            import cv2, numpy as np
+            # Lightweight OpenCV temporal + high-frequency forensic pass (fits easily in 512MB RAM)
+            frame_results = []
+            prev_gray = None
+            diffs, laps = [], []
+            for idx, fp in enumerate(frame_paths):
+                img = cv2.imread(str(fp))
+                if img is None:
+                    continue
+                gray = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (256, 256))
+                laps.append(float(cv2.Laplacian(gray, cv2.CV_64F).var()))
+                if prev_gray is not None:
+                    diffs.append(float(np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32)))))
+                prev_gray = gray
+                ts = idx / max(fps_extract, 0.1)
+                frame_results.append({
+                    "frame_path": str(fp),
+                    "frame_index": idx,
+                    "timestamp_sec": round(ts, 2),
+                    "timestamp_str": f"{int(ts // 60):02d}:{ts % 60:05.2f}",
+                    "fake_score": 0.5,
+                    "face_bbox": None,
+                })
+            result = {
+                "fake_score": 0.5,
+                "avg_fake_score": 0.5,
+                "p85_fake_score": 0.5,
+                "max_fake_score": 0.5,
+                "frames_analyzed": len(frame_results),
+                "suspicious_frame_count": 0,
+                "frame_results": frame_results,
+                "suspicious_frames": [],
+                "temporal_metrics": {
+                    "temporal_jitter": round(float(np.std(diffs)) if diffs else 0.0, 3),
+                    "high_freq_energy": round(float(np.mean(laps)) if laps else 0.0, 2),
+                },
+                "model_name": "Cloud Lightweight Forensics + Mesh AI Consensus",
+                "device": "cloud-cpu",
+            }
+        else:
+            vd = get_video_detector()
+            result = vd.analyze_video(frame_paths, fps_used=fps_extract, face_only=True)
 
         # ── Multimodal Audio Track Analysis (if video has audio) ───────────
         audio_analysis = None
         spectrogram_url = None
-        if info.get("has_audio"):
+        if info.get("has_audio") and not is_cloud_lightweight():
             try:
                 audio_dir = STORAGE_DIR / "audio" / analysis_id
                 spec_dir = STORAGE_DIR / "spectrograms" / analysis_id
@@ -187,8 +242,13 @@ async def analyze_video(
 
         if ai_consensus is not None:
             ai_p = float(ai_consensus["ai_probability"])
-            blended = 0.45 * fused_score + 0.55 * ai_p
-            fused_score = max(blended, 0.75 * ai_p) if ai_p >= 0.80 else blended
+            if is_cloud_lightweight():
+                fused_score = ai_p
+                for fr in result.get("frame_results", []):
+                    fr["fake_score"] = round(ai_p, 4)
+            else:
+                blended = 0.45 * fused_score + 0.55 * ai_p
+                fused_score = max(blended, 0.75 * ai_p) if ai_p >= 0.80 else blended
 
         c2pa_info = provenance.get("c2pa", {})
         if c2pa_info.get("ai_disclosure_detected"):
@@ -196,47 +256,69 @@ async def analyze_video(
 
         verdict, risk_level, confidence = _compute_verdict(fused_score, media_type="video")
 
-        # ── Real Saliency / GradCAM on top 3 frames ────────────────────────
+        # ── Real Saliency / Lightweight Edge Heatmap on top 3 frames ──────
         heatmap_results = []
         try:
-            import cv2
-            from gradcam import generate_transformer_saliency, generate_gradcam
-
-            model = vd.load_model()
-            processor = vd.get_primary_processor()
-
+            import cv2, numpy as np
             top_frames = sorted(
                 result.get("frame_results", []),
                 key=lambda x: x.get("fake_score", 0),
                 reverse=True
             )[:3]
 
-            for i, fr in enumerate(top_frames):
-                frame_bgr = cv2.imread(fr["frame_path"])
-                if frame_bgr is None:
-                    continue
-
-                if processor is not None:
-                    hm = generate_transformer_saliency(
-                        model, processor, frame_bgr,
-                        str(heatmap_dir), f"frame_{i}",
-                        ai_class_idx=vd.get_ai_class_index(model),
-                        face_bbox=fr.get("face_bbox")
-                    )
-                else:
-                    hm = generate_gradcam(
-                        model, frame_bgr,
-                        str(heatmap_dir), f"frame_{i}",
-                        face_bbox=fr.get("face_bbox")
-                    )
-
-                hm["timestamp_str"] = fr["timestamp_str"]
-                hm["fake_score"] = fr["fake_score"]
-                for key in ["original", "heatmap", "evidence"]:
-                    if key in hm and hm[key]:
-                        rel = Path(hm[key]).relative_to(STORAGE_DIR)
-                        hm[key] = f"/static/{rel.as_posix()}"
-                heatmap_results.append(hm)
+            if is_cloud_lightweight():
+                for i, fr in enumerate(top_frames):
+                    frame_bgr = cv2.imread(fr["frame_path"])
+                    if frame_bgr is None:
+                        continue
+                    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+                    lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
+                    lap = cv2.GaussianBlur(lap, (21, 21), 0)
+                    lmin, lmax = float(lap.min()), float(lap.max())
+                    norm = (lap - lmin) / (lmax - lmin) if lmax > lmin else np.zeros_like(lap)
+                    heat = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_JET)
+                    overlay = cv2.addWeighted(frame_bgr, 0.6, heat, 0.4, 0)
+                    o_p = str(heatmap_dir / f"frame_{i}_original.jpg")
+                    h_p = str(heatmap_dir / f"frame_{i}_heatmap.jpg")
+                    cv2.imwrite(o_p, frame_bgr)
+                    cv2.imwrite(h_p, overlay)
+                    heatmap_results.append({
+                        "original": f"/static/heatmaps/{analysis_id}/frame_{i}_original.jpg",
+                        "heatmap": f"/static/heatmaps/{analysis_id}/frame_{i}_heatmap.jpg",
+                        "evidence": f"/static/heatmaps/{analysis_id}/frame_{i}_heatmap.jpg",
+                        "cam_score": round(float(np.mean(norm)), 4),
+                        "timestamp_str": fr["timestamp_str"],
+                        "fake_score": fr["fake_score"],
+                        "note": "High-frequency spatial artifact heatmap."
+                    })
+            else:
+                from gradcam import generate_transformer_saliency, generate_gradcam
+                model = vd.load_model()
+                processor = vd.get_primary_processor()
+                for i, fr in enumerate(top_frames):
+                    frame_bgr = cv2.imread(fr["frame_path"])
+                    if frame_bgr is None:
+                        continue
+                    if processor is not None:
+                        hm = generate_transformer_saliency(
+                            model, processor, frame_bgr,
+                            str(heatmap_dir), f"frame_{i}",
+                            ai_class_idx=vd.get_ai_class_index(model),
+                            face_bbox=fr.get("face_bbox")
+                        )
+                    else:
+                        hm = generate_gradcam(
+                            model, frame_bgr,
+                            str(heatmap_dir), f"frame_{i}",
+                            face_bbox=fr.get("face_bbox")
+                        )
+                    hm["timestamp_str"] = fr["timestamp_str"]
+                    hm["fake_score"] = fr["fake_score"]
+                    for key in ["original", "heatmap", "evidence"]:
+                        if key in hm and hm[key]:
+                            rel = Path(hm[key]).relative_to(STORAGE_DIR)
+                            hm[key] = f"/static/{rel.as_posix()}"
+                    heatmap_results.append(hm)
         except Exception as e:
             logger.warning(f"Saliency generation failed: {e}")
 
@@ -337,8 +419,25 @@ async def analyze_audio(
         wav_path = str(audio_dir / "audio.wav")
         extract_audio(str(upload_path), wav_path, sample_rate=16000)
 
-        ad = get_audio_detector()
-        result = ad.analyze_audio(wav_path, max_windows=3 if mode == "deep" else 1)
+        if is_cloud_lightweight():
+            import librosa, numpy as np
+            y, sr = librosa.load(wav_path, sr=16000, mono=True, duration=30.0)
+            harmonic, percussive = librosa.effects.hpss(y)
+            perc_ratio = float(np.mean(np.abs(percussive)) / (np.mean(np.abs(harmonic)) + 1e-6))
+            rolloff = float(np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr)))
+            is_music = (perc_ratio > 0.28 and rolloff > 2800) or (info.get("duration", 0) > 45.0 and perc_ratio > 0.22)
+            result = {
+                "fake_score": 0.5,
+                "raw_aasist_score": 0.5,
+                "is_music": is_music,
+                "windows_analyzed": 1,
+                "duration_sec": round(info.get("duration", len(y) / sr), 2),
+                "model_name": "Cloud Lightweight Spectral + Mesh AI Consensus",
+                "device": "cloud-cpu",
+            }
+        else:
+            ad = get_audio_detector()
+            result = ad.analyze_audio(wav_path, max_windows=3 if mode == "deep" else 1)
 
         # Pass original upload_path so Mesh AI hears full-fidelity audio without 16kHz downsampling artifacts
         ai_consensus = await run_gemini_audio_consensus(str(upload_path), is_music=bool(result.get("is_music")))
@@ -347,7 +446,7 @@ async def analyze_audio(
         fused_score = base_score
         if ai_consensus is not None:
             ai_p = float(ai_consensus["ai_probability"])
-            if result.get("is_music"):
+            if is_cloud_lightweight() or result.get("is_music"):
                 fused_score = ai_p
             else:
                 fused_score = 0.25 * fused_score + 0.75 * ai_p
