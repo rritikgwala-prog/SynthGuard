@@ -23,6 +23,23 @@ def _encode_file_b64(path: str) -> str:
         return base64.b64encode(f.read()).decode("utf-8")
 
 
+def _encode_image_b64_compact(path: str, max_dim: int = 768) -> str:
+    try:
+        import cv2
+        img = cv2.imread(str(path))
+        if img is not None:
+            h, w = img.shape[:2]
+            if max(h, w) > max_dim:
+                scale = max_dim / float(max(h, w))
+                img = cv2.resize(img, (int(w * scale), int(h * scale)))
+            ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if ok:
+                return base64.b64encode(buf.tobytes()).decode("utf-8")
+    except Exception:
+        pass
+    return _encode_file_b64(path)
+
+
 def _extract_json(text: str) -> dict:
     cleaned = text.strip()
     m = re.search(r"\{.*\}", cleaned, re.DOTALL)
@@ -77,9 +94,10 @@ async def _call_gemini_vision(prompt: str, image_paths: list[str], mime: str = "
     if os.environ.get("MESH_API_KEY", "").strip():
         parts = [{"type": "text", "text": prompt}]
         for fp in image_paths:
+            b64 = _encode_image_b64_compact(fp) if mime == "image/jpeg" else _encode_file_b64(fp)
             parts.append({
                 "type": "image_url",
-                "image_url": {"url": f"data:{mime};base64,{_encode_file_b64(fp)}"}
+                "image_url": {"url": f"data:{mime};base64,{b64}"}
             })
         res = await _call_mesh_chat(parts)
         if res is not None:

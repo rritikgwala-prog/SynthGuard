@@ -148,9 +148,9 @@ async def analyze_video(
         duration = info.get("duration", 0.0)
         provenance = get_provenance(str(upload_path), f"{mode}_video", media_info=info)
 
-        fps_extract = 1.0 if is_cloud_lightweight() else (1.5 if mode == "deep" else 1.0)
-        max_cap = 8 if is_cloud_lightweight() else (20 if mode == "deep" else 10)
-        max_frames = min(max_cap, max(3, int(max(duration, 1.0) * fps_extract)))
+        fps_extract = 0.5 if is_cloud_lightweight() else (1.5 if mode == "deep" else 1.0)
+        max_cap = 4 if is_cloud_lightweight() else (20 if mode == "deep" else 10)
+        max_frames = min(max_cap, max(2 if is_cloud_lightweight() else 3, int(max(duration, 1.0) * fps_extract)))
 
         frame_paths = extract_frames(
             str(upload_path), str(work_dir),
@@ -267,13 +267,16 @@ async def analyze_video(
             )[:3]
 
             if is_cloud_lightweight():
-                for i, fr in enumerate(top_frames):
+                for i, fr in enumerate(top_frames[:2]):
                     frame_bgr = cv2.imread(fr["frame_path"])
                     if frame_bgr is None:
                         continue
+                    fh, fw = frame_bgr.shape[:2]
+                    if fw > 720:
+                        frame_bgr = cv2.resize(frame_bgr, (720, int(fh * 720 / fw)))
                     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
                     lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
-                    lap = cv2.GaussianBlur(lap, (21, 21), 0)
+                    lap = cv2.GaussianBlur(lap, (15, 15), 0)
                     lmin, lmax = float(lap.min()), float(lap.max())
                     norm = (lap - lmin) / (lmax - lmin) if lmax > lmin else np.zeros_like(lap)
                     heat = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_JET)
