@@ -11,3 +11,22 @@ body {
   background-color: var(--color-secondary);
   color: #c9d1d9;
 }
+
+@keyframes laser-scan {
+  0% {
+    top: 6%;
+    opacity: 0.7;
+  }
+  50% {
+    top: 92%;
+    opacity: 1;
+  }
+  100% {
+    top: 6%;
+    opacity: 0.7;
+  }
+}
+
+.animate-laser-scan {
+  animation: laser-scan 2.4s ease-in-out infinite;
+}

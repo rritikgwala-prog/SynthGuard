@@ -519,6 +519,264 @@ async def analyze_audio(
             pass
 
 
+@app.post("/ml/image/analyze")
+async def analyze_image(
+    file: UploadFile = File(...),
+    mode: str = Form("standard")
+):
+    analysis_id = str(uuid.uuid4())
+    heatmap_dir = STORAGE_DIR / "heatmaps" / analysis_id
+    heatmap_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(file.filename or "upload.jpg").name
+    upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
+    async with aiofiles.open(str(upload_path), "wb") as f:
+        await f.write(await file.read())
+
+    try:
+        import cv2
+        import numpy as np
+        from provenance import get_provenance
+        from ai_consensus import run_gemini_image_consensus
+
+        img_bgr = cv2.imread(str(upload_path))
+        if img_bgr is None:
+            raise HTTPException(400, "Could not decode image file")
+        h, w = img_bgr.shape[:2]
+
+        provenance = get_provenance(str(upload_path), f"{mode}_image")
+        c2pa_info = provenance.get("c2pa", {})
+
+        visual_score = 0.5
+        model_name = "Cloud Lightweight Forensics + Mesh AI Consensus"
+        device = "cloud-cpu"
+        heatmap_results = []
+
+        if not is_cloud_lightweight():
+            vd = get_video_detector()
+            res = vd.analyze_video([str(upload_path)], fps_used=1.0, face_only=True)
+            visual_score = float(res["fake_score"])
+            model_name = res["model_name"]
+            device = res["device"]
+            try:
+                from gradcam import generate_transformer_saliency, generate_gradcam
+                model = vd.load_model()
+                processor = vd.get_primary_processor()
+                bbox = res["frame_results"][0].get("face_bbox") if res.get("frame_results") else None
+                if processor is not None:
+                    hm = generate_transformer_saliency(
+                        model, processor, img_bgr, str(heatmap_dir), "image_0",
+                        ai_class_idx=vd.get_ai_class_index(model), face_bbox=bbox
+                    )
+                else:
+                    hm = generate_gradcam(model, img_bgr, str(heatmap_dir), "image_0", face_bbox=bbox)
+                for key in ["original", "heatmap", "evidence"]:
+                    if key in hm and hm[key]:
+                        rel = Path(hm[key]).relative_to(STORAGE_DIR)
+                        hm[key] = f"/static/{rel.as_posix()}"
+                hm["timestamp_str"] = "Image"
+                hm["fake_score"] = visual_score
+                heatmap_results.append(hm)
+            except Exception as e:
+                logger.warning(f"Image saliency failed: {e}")
+        else:
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+            lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
+            lap = cv2.GaussianBlur(lap, (21, 21), 0)
+            lmin, lmax = float(lap.min()), float(lap.max())
+            norm = (lap - lmin) / (lmax - lmin) if lmax > lmin else np.zeros_like(lap)
+            heat = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_JET)
+            overlay = cv2.addWeighted(img_bgr, 0.6, heat, 0.4, 0)
+            cv2.imwrite(str(heatmap_dir / "image_0_original.jpg"), img_bgr)
+            cv2.imwrite(str(heatmap_dir / "image_0_heatmap.jpg"), overlay)
+            heatmap_results.append({
+                "original": f"/static/heatmaps/{analysis_id}/image_0_original.jpg",
+                "heatmap": f"/static/heatmaps/{analysis_id}/image_0_heatmap.jpg",
+                "evidence": f"/static/heatmaps/{analysis_id}/image_0_heatmap.jpg",
+                "cam_score": round(float(np.mean(norm)), 4),
+                "timestamp_str": "Image",
+                "fake_score": 0.5,
+                "note": "High-frequency spatial artifact heatmap."
+            })
+
+        ai_consensus = await run_gemini_image_consensus(str(upload_path))
+        fused_score = visual_score
+        if ai_consensus is not None:
+            ai_p = float(ai_consensus["ai_probability"])
+            if is_cloud_lightweight():
+                fused_score = ai_p
+            else:
+                blended = 0.40 * visual_score + 0.60 * ai_p
+                fused_score = max(blended, 0.80 * ai_p) if ai_p >= 0.80 else blended
+            if heatmap_results:
+                heatmap_results[0]["fake_score"] = round(fused_score, 4)
+
+        if c2pa_info.get("ai_disclosure_detected"):
+            fused_score = max(fused_score, 0.96)
+
+        verdict, risk_level, confidence = _compute_verdict(fused_score, media_type="video")
+
+        evidence = [
+            f"Image resolution: {w}x{h} ({provenance.get('mime_type')})",
+            f"Visual AI score: {fused_score * 100:.1f}%",
+        ]
+        if c2pa_info.get("ai_disclosure_detected"):
+            gens = ", ".join(c2pa_info.get("detected_generators", [])) or "Verified C2PA/XMP AI source"
+            evidence.insert(0, f"C2PA/XMP Content Credentials detected: {c2pa_info.get('digital_source_type')} ({gens})")
+        if ai_consensus:
+            evidence.append(
+                f"{ai_consensus['provider']} consensus ({ai_consensus['ai_probability'] * 100:.1f}% AI): {ai_consensus['reasoning']}"
+            )
+
+        return {
+            "analysis_id": analysis_id,
+            "media_type": "image",
+            "analysis_mode": mode,
+            "verdict": verdict,
+            "confidence": confidence,
+            "risk_level": risk_level,
+            "fake_score": round(fused_score, 4),
+            "heatmaps": heatmap_results,
+            "ai_consensus": ai_consensus,
+            "model_name": model_name,
+            "device": device,
+            "media_info": {"width": w, "height": h, "duration_sec": 0, "fps": 0, "has_audio": False},
+            "provenance": provenance,
+            "evidence": evidence,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Image analysis failed: {e}")
+        raise HTTPException(500, f"Image analysis error: {str(e)}")
+    finally:
+        try:
+            if upload_path.exists():
+                upload_path.unlink()
+        except Exception:
+            pass
+
+
+@app.post("/ml/document/analyze")
+async def analyze_document(
+    file: UploadFile = File(...),
+    mode: str = Form("standard")
+):
+    analysis_id = str(uuid.uuid4())
+    page_dir = STORAGE_DIR / "heatmaps" / analysis_id
+    page_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(file.filename or "document.pdf").name
+    upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
+    async with aiofiles.open(str(upload_path), "wb") as f:
+        await f.write(await file.read())
+
+    try:
+        import fitz  # PyMuPDF
+        from provenance import get_provenance
+        from ai_consensus import run_gemini_document_consensus
+
+        provenance = get_provenance(str(upload_path), f"{mode}_document")
+        raw_bytes = upload_path.read_bytes()
+        eof_count = raw_bytes.count(b"%%EOF")
+
+        doc = fitz.open(str(upload_path))
+        meta = doc.metadata or {}
+        page_count = len(doc)
+        producer = (meta.get("producer") or "").strip()
+        creator = (meta.get("creator") or "").strip()
+        creation_date = (meta.get("creationDate") or "").strip()
+        mod_date = (meta.get("modDate") or "").strip()
+
+        suspicious_editors = ["photoshop", "canva", "illustrator", "sejda", "ilovepdf", "foxit", "smallpdf", "gimp"]
+        editor_hit = any(ed in f"{producer} {creator}".lower() for ed in suspicious_editors)
+
+        page_jpegs = []
+        heatmap_results = []
+        for idx in range(min(3, page_count)):
+            page = doc[idx]
+            pix = page.get_pixmap(dpi=140)
+            out_img = str(page_dir / f"page_{idx + 1}.jpg")
+            pix.save(out_img)
+            page_jpegs.append(out_img)
+            heatmap_results.append({
+                "original": f"/static/heatmaps/{analysis_id}/page_{idx + 1}.jpg",
+                "heatmap": f"/static/heatmaps/{analysis_id}/page_{idx + 1}.jpg",
+                "evidence": f"/static/heatmaps/{analysis_id}/page_{idx + 1}.jpg",
+                "timestamp_str": f"Page {idx + 1}",
+                "fake_score": 0.5,
+                "note": f"Rendered PDF Page {idx + 1}"
+            })
+        doc.close()
+
+        pdf_meta = {
+            "page_count": page_count,
+            "producer": producer or "Unknown",
+            "creator": creator or "Unknown",
+            "creation_date": creation_date or "Unknown",
+            "mod_date": mod_date or "Unknown",
+            "incremental_updates": eof_count,
+            "editor_trace_detected": editor_hit,
+        }
+
+        ai_consensus = await run_gemini_document_consensus(page_jpegs, pdf_meta=pdf_meta)
+
+        base_score = 0.25
+        if editor_hit:
+            base_score += 0.30
+        if eof_count > 2:
+            base_score += 0.15
+
+        fused_score = base_score
+        if ai_consensus is not None:
+            ai_p = float(ai_consensus["ai_probability"])
+            fused_score = max(ai_p, 0.70) if (editor_hit and ai_p >= 0.45) else ai_p
+            for hm in heatmap_results:
+                hm["fake_score"] = round(fused_score, 4)
+
+        verdict, risk_level, confidence = _compute_verdict(fused_score, media_type="video")
+
+        evidence = [
+            f"PDF pages inspected: {len(page_jpegs)} of {page_count}",
+            f"Producer / Creator: {pdf_meta['producer']} / {pdf_meta['creator']}",
+            f"Incremental PDF revisions (%%EOF): {eof_count}",
+        ]
+        if editor_hit:
+            evidence.insert(0, f"Graphic/PDF editor trace detected in metadata ({producer or creator})")
+        if ai_consensus:
+            evidence.append(
+                f"{ai_consensus['provider']} document forensics ({ai_consensus['ai_probability'] * 100:.1f}% risk): {ai_consensus['reasoning']}"
+            )
+
+        return {
+            "analysis_id": analysis_id,
+            "media_type": "document",
+            "analysis_mode": mode,
+            "verdict": verdict,
+            "confidence": confidence,
+            "risk_level": risk_level,
+            "fake_score": round(fused_score, 4),
+            "pdf_meta": pdf_meta,
+            "heatmaps": heatmap_results,
+            "ai_consensus": ai_consensus,
+            "model_name": "PyMuPDF Structural Forensics + Mesh AI Document Examiner",
+            "device": "cloud-cpu",
+            "provenance": provenance,
+            "evidence": evidence,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Document analysis failed: {e}")
+        raise HTTPException(500, f"Document analysis error: {str(e)}")
+    finally:
+        try:
+            if upload_path.exists():
+                upload_path.unlink()
+        except Exception:
+            pass
+
+
 @app.post("/ml/explain")
 async def explain_frame(file: UploadFile = File(...)):
     analysis_id = str(uuid.uuid4())

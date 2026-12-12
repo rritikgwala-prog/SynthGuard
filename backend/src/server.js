@@ -20,6 +20,8 @@ const mlServiceUrl = process.env.ML_SERVICE_URL || 'http://localhost:8001';
 
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.avi', '.mkv', '.webm']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac']);
+const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const DOC_EXTS = new Set(['.pdf']);
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors());
@@ -71,6 +73,10 @@ app.post('/api/upload', upload.single('media'), async (req, res) => {
     mediaType = 'video';
   } else if (mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) {
     mediaType = 'audio';
+  } else if (mime.startsWith('image/') || IMAGE_EXTS.has(ext)) {
+    mediaType = 'image';
+  } else if (mime === 'application/pdf' || DOC_EXTS.has(ext)) {
+    mediaType = 'document';
   } else {
     fs.unlink(req.file.path, () => {});
     return res.status(400).json({ error: `Unsupported file format: ${ext || mime}` });
@@ -87,7 +93,13 @@ app.post('/api/upload', upload.single('media'), async (req, res) => {
     status: 'processing'
   });
 
-  const endpoint = mediaType === 'video' ? '/ml/video/analyze' : '/ml/audio/analyze';
+  const endpointMap = {
+    video: '/ml/video/analyze',
+    audio: '/ml/audio/analyze',
+    image: '/ml/image/analyze',
+    document: '/ml/document/analyze'
+  };
+  const endpoint = endpointMap[mediaType];
 
   try {
     const formData = new FormData();

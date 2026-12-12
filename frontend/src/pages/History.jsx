@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import { formatDistanceToNow } from 'date-fns';
-import { ShieldAlert, ShieldCheck, ShieldQuestion, FileVideo, FileAudio, ExternalLink, Trash2 } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, ShieldQuestion, FileVideo, FileAudio, Image as ImageIcon, FileText, ExternalLink, Trash2 } from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
 
@@ -81,7 +81,15 @@ export default function History() {
             return (
               <div key={item.id} className="bg-[#161b22] border border-[#30363d] rounded-xl p-4 flex items-center justify-between hover:border-[#8b949e] transition-colors">
                 <div className="flex items-center gap-4 min-w-0">
-                  {item.media_type === 'video' ? <FileVideo className="w-8 h-8 text-blue-400 shrink-0" /> : <FileAudio className="w-8 h-8 text-orange-400 shrink-0" />}
+                  {item.media_type === 'video' ? (
+                    <FileVideo className="w-8 h-8 text-blue-400 shrink-0" />
+                  ) : item.media_type === 'image' ? (
+                    <ImageIcon className="w-8 h-8 text-purple-400 shrink-0" />
+                  ) : item.media_type === 'document' ? (
+                    <FileText className="w-8 h-8 text-emerald-400 shrink-0" />
+                  ) : (
+                    <FileAudio className="w-8 h-8 text-orange-400 shrink-0" />
+                  )}
                   <div className="min-w-0">
                     <h3 className="text-white font-medium truncate max-w-md">{cleanFilename(item.filename)}</h3>
                     <p className="text-xs text-[#8b949e]">{formatDistanceToNow(new Date(item.created_at))} ago • {item.status}</p>

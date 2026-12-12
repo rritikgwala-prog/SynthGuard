@@ -3,7 +3,7 @@ Multimodal AI Consensus for SynthGuard.
 Supports:
   1. Mesh API (MESH_API_KEY -> https://api.meshapi.ai/v1, default google/gemini-3-flash-preview)
   2. Direct Google Gemini API (GEMINI_API_KEY)
-Provides multimodal forensic second opinion on sampled video frames and audio/music clips.
+Provides multimodal forensic inspection for Video, Image, Audio/Music, and PDF Documents.
 """
 import base64
 import json
@@ -38,7 +38,7 @@ def is_consensus_enabled() -> bool:
     )
 
 
-async def _call_mesh_chat(content_parts: list[dict], timeout: float = 35.0) -> dict | None:
+async def _call_mesh_chat(content_parts: list[dict], timeout: float = 40.0) -> dict | None:
     mesh_key = os.environ.get("MESH_API_KEY", "").strip()
     if not mesh_key:
         return None
@@ -73,35 +73,13 @@ async def _call_mesh_chat(content_parts: list[dict], timeout: float = 35.0) -> d
         return None
 
 
-async def run_gemini_video_consensus(frame_paths: list[str]) -> dict | None:
-    """
-    Send up to 4 evenly spaced video frames to Mesh AI (or Gemini API) for forensic
-    AI-generation / deepfake inspection.
-    """
-    if not frame_paths or not is_consensus_enabled():
-        return None
-
-    step = max(1, len(frame_paths) // 4)
-    selected = [fp for fp in frame_paths[::step][:4] if Path(fp).exists()]
-    if not selected:
-        return None
-
-    prompt = (
-        "You are a digital media forensics expert. Inspect these sequential video frames "
-        "for signs of AI video generation (Veo, Sora, Runway, Kling, Firefly) or deepfake manipulation: "
-        "unnatural skin/hair textures, warped hands/teeth/text, physics/lighting inconsistencies, "
-        "or morphing between frames. If it looks like genuine camera footage or normal human video, score low (<0.2). "
-        "Respond ONLY in strict JSON: "
-        '{"ai_probability": <float 0.0 to 1.0>, "verdict": "<AI_GENERATED|LIKELY_REAL|UNCERTAIN>", '
-        '"reasoning": "<short 1-2 sentence forensic explanation>"}'
-    )
-
+async def _call_gemini_vision(prompt: str, image_paths: list[str], mime: str = "image/jpeg") -> dict | None:
     if os.environ.get("MESH_API_KEY", "").strip():
         parts = [{"type": "text", "text": prompt}]
-        for fp in selected:
+        for fp in image_paths:
             parts.append({
                 "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{_encode_file_b64(fp)}"}
+                "image_url": {"url": f"data:{mime};base64,{_encode_file_b64(fp)}"}
             })
         res = await _call_mesh_chat(parts)
         if res is not None:
@@ -112,8 +90,8 @@ async def run_gemini_video_consensus(frame_paths: list[str]) -> dict | None:
         return None
 
     parts = [{"text": prompt}]
-    for fp in selected:
-        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": _encode_file_b64(fp)}})
+    for fp in image_paths:
+        parts.append({"inline_data": {"mime_type": mime, "data": _encode_file_b64(fp)}})
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
@@ -121,7 +99,7 @@ async def run_gemini_video_consensus(frame_paths: list[str]) -> dict | None:
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1}
     }
     try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -134,15 +112,64 @@ async def run_gemini_video_consensus(frame_paths: list[str]) -> dict | None:
                 "reasoning": parsed.get("reasoning", ""),
             }
     except Exception as e:
-        logger.warning(f"Gemini video consensus failed: {e}")
+        logger.warning(f"Gemini vision consensus failed: {e}")
         return None
 
 
+_VISUAL_FORENSIC_PROMPT = (
+    "You are an expert digital media forensics analyst. Inspect carefully for BOTH:\n"
+    "1) Hyper-realistic AI-generated images/videos (Gemini/Imagen, Midjourney, FLUX, Sora, Veo, Runway, Kling), including static AI images converted into MP4.\n"
+    "2) Face-swap / lip-sync deepfakes.\n\n"
+    "Check these high-signal forensic cues:\n"
+    "- Small background text, shop signs, product packaging labels, or license plates (AI often renders illegible/warped glyphs).\n"
+    "- Hands, fingers, knuckles, and tool/utensil geometry (e.g. ladle, strainer, kettle spout, vehicle wheels/spokes).\n"
+    "- Background people's faces/eyes and repetitive textures (dirt, bricks, foliage).\n"
+    "- Subtle AI corner watermarks (e.g. 4-point Gemini/Imagen sparkle star) or synthetic HDR micro-contrast.\n"
+    "- Temporal physics/morphing across frames (if multiple frames).\n"
+    "NOTE: Do NOT confuse normal WhatsApp/Facebook video compression or low-light camera grain with AI if hands, small text, and object geometry are completely coherent.\n\n"
+    "Respond ONLY in strict JSON: "
+    '{"ai_probability": <float 0.0 to 1.0>, "verdict": "<AI_GENERATED|LIKELY_REAL|UNCERTAIN>", '
+    '"reasoning": "<short 1-2 sentence forensic explanation>"}'
+)
+
+
+async def run_gemini_video_consensus(frame_paths: list[str]) -> dict | None:
+    if not frame_paths or not is_consensus_enabled():
+        return None
+    step = max(1, len(frame_paths) // 4)
+    selected = [fp for fp in frame_paths[::step][:4] if Path(fp).exists()]
+    if not selected:
+        return None
+    return await _call_gemini_vision(_VISUAL_FORENSIC_PROMPT, selected, mime="image/jpeg")
+
+
+async def run_gemini_image_consensus(image_path: str) -> dict | None:
+    if not Path(image_path).exists() or not is_consensus_enabled():
+        return None
+    ext = Path(image_path).suffix.lower()
+    mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    return await _call_gemini_vision(_VISUAL_FORENSIC_PROMPT, [image_path], mime=mime)
+
+
+async def run_gemini_document_consensus(page_image_paths: list[str], pdf_meta: dict = None) -> dict | None:
+    if not page_image_paths or not is_consensus_enabled():
+        return None
+    meta_summary = json.dumps(pdf_meta or {}, default=str)
+    prompt = (
+        "You are a forensic document examiner. Inspect these rendered PDF page(s) and PDF metadata "
+        f"({meta_summary}) to determine if this document is:\n"
+        "- AI-generated / synthetic fake (hallucinated IDs, garbled text/QR/barcodes, nonsensical GST/tax math, AI-rendered typography), OR\n"
+        "- Tampered / forged (mismatched fonts or pixel blocks on amounts/dates/names, pasted stamps/signatures, Photoshop/Canva editor traces), OR\n"
+        "- Authentic computer-generated or scanned genuine document (consistent layout, clean vector text, accurate arithmetic).\n\n"
+        "Respond ONLY in strict JSON: "
+        '{"ai_probability": <float 0.0 to 1.0 where >=0.55 means AI-generated or forged>, '
+        '"verdict": "<AI_GENERATED|LIKELY_REAL|UNCERTAIN>", '
+        '"reasoning": "<short 1-2 sentence forensic explanation>"}'
+    )
+    return await _call_gemini_vision(prompt, page_image_paths[:3], mime="image/jpeg")
+
+
 async def run_gemini_audio_consensus(audio_path: str, is_music: bool = False) -> dict | None:
-    """
-    Send a compact representative audio excerpt to Mesh AI (or Gemini API) for
-    synthetic voice / AI song inspection.
-    """
     if not Path(audio_path).exists() or not is_consensus_enabled():
         return None
 
@@ -168,7 +195,6 @@ async def run_gemini_audio_consensus(audio_path: str, is_music: bool = False) ->
         try:
             src_ext = Path(audio_path).suffix.lower()
             src_size = os.path.getsize(audio_path)
-            # Use original MP3/WAV directly if already compact, avoiding destructive 64k re-encoding
             if src_ext == ".mp3" and src_size <= 5 * 1024 * 1024:
                 send_audio_path, audio_fmt = audio_path, "mp3"
             elif src_ext == ".wav" and src_size <= 5 * 1024 * 1024:
