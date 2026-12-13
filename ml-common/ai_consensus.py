@@ -174,13 +174,16 @@ async def run_gemini_document_consensus(page_image_paths: list[str], pdf_meta: d
         return None
     meta_summary = json.dumps(pdf_meta or {}, default=str)
     prompt = (
-        "You are a forensic document examiner. Inspect these rendered PDF page(s) and PDF metadata "
-        f"({meta_summary}) to determine if this document is:\n"
-        "- AI-generated / synthetic fake (hallucinated IDs, garbled text/QR/barcodes, nonsensical GST/tax math, AI-rendered typography), OR\n"
-        "- Tampered / forged (mismatched fonts or pixel blocks on amounts/dates/names, pasted stamps/signatures, Photoshop/Canva editor traces), OR\n"
-        "- Authentic computer-generated or scanned genuine document (consistent layout, clean vector text, accurate arithmetic).\n\n"
+        "You are a forensic document examiner. Current year is 2026 (dates in 2026 are NOT future dates). "
+        f"Inspect these rendered PDF page(s) and structural metadata ({meta_summary}) to distinguish:\n"
+        "1) GENUINE / REAL DOCUMENTS (score <= 0.25, LIKELY_REAL): Authentic university question banks, college notices, resumes, "
+        "official forms, or computer-generated invoices exported from Microsoft Word / Google Docs / LibreOffice / Chrome / ReportLab "
+        "with selectable vector text (selectable_text_chars > 50), consistent typography, and coherent institutional details.\n"
+        "2) AI-GENERATED OR FORGED / TAMPERED DOCUMENTS (score >= 0.60, AI_GENERATED): Synthetic AI-rendered document images (garbled text/QR, "
+        "no selectable text or nonsensical math/IDs) OR tampered PDFs showing mismatched fonts/overlays on amounts/dates/names or Photoshop/Canva/editor traces.\n\n"
+        "Do NOT falsely flag genuine academic/office PDFs just because they are neatly formatted. "
         "Respond ONLY in strict JSON: "
-        '{"ai_probability": <float 0.0 to 1.0 where >=0.55 means AI-generated or forged>, '
+        '{"ai_probability": <float 0.0 to 1.0>, '
         '"verdict": "<AI_GENERATED|LIKELY_REAL|UNCERTAIN>", '
         '"reasoning": "<short 1-2 sentence forensic explanation>"}'
     )

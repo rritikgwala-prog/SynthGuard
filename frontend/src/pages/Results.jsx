@@ -62,6 +62,7 @@ export default function Results() {
   const { id } = useParams();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     const fetchResult = async () => {
@@ -84,75 +85,291 @@ export default function Results() {
     return () => clearInterval(interval);
   }, [id, data?.status]);
 
-  const handleDownloadPdfReport = () => {
-    if (!data?.result_data) return;
-    const result = data.result_data;
-    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-    const pageW = doc.internal.pageSize.getWidth();
-    let y = 48;
+  const loadImageAsDataUrl = async (url) => {
+    try {
+      const resp = await fetch(url, { mode: 'cors' });
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      return await new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const maxW = 900;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve({
+            dataUrl: canvas.toDataURL('image/jpeg', 0.88),
+            w: canvas.width,
+            h: canvas.height,
+          });
+          URL.revokeObjectURL(img.src);
+        };
+        img.onerror = () => resolve(null);
+        img.src = URL.createObjectURL(blob);
+      });
+    } catch {
+      return null;
+    }
+  };
 
-    const addLine = (text, size = 10, bold = false, color = [30, 41, 59]) => {
-      doc.setFont('helvetica', bold ? 'bold' : 'normal');
-      doc.setFontSize(size);
-      doc.setTextColor(...color);
-      const lines = doc.splitTextToSize(String(text), pageW - 80);
-      if (y + lines.length * (size + 4) > 780) {
-        doc.addPage();
-        y = 48;
+  const handleDownloadPdfReport = async () => {
+    if (!data?.result_data || isExporting) return;
+    setIsExporting(true);
+    try {
+      const result = data.result_data;
+      const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+      const pageW = doc.internal.pageSize.getWidth();
+      const pageH = doc.internal.pageSize.getHeight();
+      const margin = 38;
+      const contentW = pageW - margin * 2;
+      let y = 0;
+
+      const drawFooter = (pageNum, totalPages) => {
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, pageH - 36, pageW - margin, pageH - 36);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          'SynthGuard Digital Forensics Lab  •  Lead Author: Ritik Gwala | Team: Kanishk Sharma, Devendra Baraniya, Chetan Rathore',
+          margin,
+          pageH - 22
+        );
+        doc.text(`Page ${pageNum} of ${totalPages}`, pageW - margin, pageH - 22, { align: 'right' });
+      };
+
+      const ensureSpace = (needed) => {
+        if (y + needed > pageH - 52) {
+          doc.addPage();
+          y = 44;
+        }
+      };
+
+      const addSectionTitle = (title) => {
+        ensureSpace(28);
+        doc.setFillColor(241, 245, 249);
+        doc.roundedRect(margin, y, contentW, 20, 3, 3, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(88, 28, 135);
+        doc.text(title, margin + 8, y + 13.5);
+        y += 28;
+      };
+
+      const addText = (text, size = 9.5, bold = false, color = [30, 41, 59], xOffset = 0, maxW = contentW) => {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(size);
+        doc.setTextColor(...color);
+        const lines = doc.splitTextToSize(String(text || ''), maxW - xOffset);
+        ensureSpace(lines.length * (size + 3.5) + 4);
+        doc.text(lines, margin + xOffset, y);
+        y += lines.length * (size + 3.5) + 4;
+      };
+
+      // ── Page 1: Official Lab Header ──────────────────────────────────────
+      doc.setFillColor(13, 17, 23);
+      doc.rect(0, 0, pageW, 82, 'F');
+      doc.setFillColor(124, 58, 237);
+      doc.rect(0, 82, pageW, 3, 'F');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(18);
+      doc.setTextColor(255, 255, 255);
+      doc.text('SYNTHGUARD FORENSIC ANALYSIS REPORT', margin, 36);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(148, 163, 184);
+      doc.text(`Case / Analysis ID: ${data.id}`, margin, 54);
+      doc.text(`Generated: ${new Date().toLocaleString()}   |   Mode: ${(result.analysis_mode || data.analysis_mode || 'standard').toUpperCase()}`, margin, 67);
+
+      doc.setFillColor(30, 41, 59);
+      doc.roundedRect(pageW - margin - 108, 24, 108, 24, 4, 4, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(52, 211, 153);
+      doc.text('VERIFIED DOSSIER', pageW - margin - 54, 39, { align: 'center' });
+
+      y = 104;
+
+      // ── Verdict Hero Card ────────────────────────────────────────────────
+      const isFakeVerdict = result.verdict === 'AI-GENERATED' || result.verdict === 'LIKELY_MANIPULATED';
+      const isUncertainVerdict = result.verdict === 'UNCERTAIN';
+      const accent = isFakeVerdict ? [220, 38, 38] : isUncertainVerdict ? [202, 138, 4] : [22, 163, 74];
+      const tint = isFakeVerdict ? [254, 242, 242] : isUncertainVerdict ? [254, 252, 232] : [240, 253, 244];
+
+      doc.setFillColor(...tint);
+      doc.setDrawColor(...accent);
+      doc.setLineWidth(1.2);
+      doc.roundedRect(margin, y, contentW, 74, 6, 6, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('FINAL FORENSIC VERDICT', margin + 14, y + 18);
+
+      doc.setFontSize(20);
+      doc.setTextColor(...accent);
+      doc.text(result.verdict.replace('_', ' '), margin + 14, y + 40);
+
+      doc.setFontSize(9.5);
+      doc.setTextColor(30, 41, 59);
+      doc.text(
+        `Confidence: ${Number(result.confidence).toFixed(1)}%   •   Risk Level: ${result.risk_level}   •   Media: ${data.media_type.toUpperCase()}`,
+        margin + 14,
+        y + 58
+      );
+
+      // Score Gauge on Right
+      const fakePct = Math.round(Number(result.fake_score) * 1000) / 10;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('AI / TAMPER PROBABILITY', pageW - margin - 14, y + 18, { align: 'right' });
+
+      doc.setFontSize(22);
+      doc.setTextColor(...accent);
+      doc.text(`${fakePct.toFixed(1)}%`, pageW - margin - 14, y + 42, { align: 'right' });
+
+      // Progress bar
+      const barW = 130;
+      const barX = pageW - margin - 14 - barW;
+      doc.setFillColor(226, 232, 240);
+      doc.roundedRect(barX, y + 51, barW, 7, 3, 3, 'F');
+      doc.setFillColor(...accent);
+      doc.roundedRect(barX, y + 51, Math.max(4, (barW * Math.min(100, fakePct)) / 100), 7, 3, 3, 'F');
+
+      y += 92;
+
+      // ── Chain of Custody & Provenance ────────────────────────────────────
+      addSectionTitle('1. CHAIN OF CUSTODY & FILE PROVENANCE');
+      addText(`Filename: ${data.filename}`, 9.5, true);
+      addText(`MIME Format: ${result.provenance?.mime_type || 'N/A'}   |   File Size: ${result.provenance?.file_size_mb || 'N/A'} MB   |   Engine: ${result.model_name}`, 9);
+      addText(`SHA-256 Digest: ${result.provenance?.sha256 || 'N/A'}`, 8.5, false, [71, 85, 105]);
+      if (result.provenance?.c2pa?.ai_disclosure_detected) {
+        addText(
+          `C2PA / XMP Credentials: ${result.provenance.c2pa.digital_source_type} (${(result.provenance.c2pa.detected_generators || []).join(', ')})`,
+          9.5, true, [126, 34, 206]
+        );
+      } else {
+        addText(`Provenance Note: ${result.provenance?.note || 'SHA-256 verified for this session.'}`, 8.5, false, [100, 116, 139]);
       }
-      doc.text(lines, 40, y);
-      y += lines.length * (size + 4) + 4;
-    };
 
-    // Header Banner
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, pageW, 74, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(18);
-    doc.setTextColor(255, 255, 255);
-    doc.text('SYNTHGUARD FORENSIC REPORT', 40, 36);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.setTextColor(148, 163, 184);
-    doc.text(`Report ID: ${data.id}  |  Generated: ${new Date().toLocaleString()}`, 40, 56);
+      if (result.pdf_meta) {
+        y += 4;
+        addSectionTitle('2. PDF STRUCTURAL METADATA');
+        addText(`Total Pages: ${result.pdf_meta.page_count}   |   Incremental Revisions (%%EOF): ${result.pdf_meta.incremental_updates}   |   Editor Trace: ${result.pdf_meta.editor_trace_detected ? 'YES (Suspicious)' : 'None Detected'}`, 9);
+        addText(`Producer: ${result.pdf_meta.producer}   |   Creator: ${result.pdf_meta.creator}`, 9);
+      }
 
-    y = 102;
-    const isFake = result.verdict === 'AI-GENERATED' || result.verdict === 'LIKELY_MANIPULATED';
-    addLine(`FINAL VERDICT: ${result.verdict.replace('_', ' ')}`, 15, true, isFake ? [220, 38, 38] : [22, 163, 74]);
-    addLine(`Confidence: ${Number(result.confidence).toFixed(1)}%   |   AI / Manipulation Probability: ${(Number(result.fake_score) * 100).toFixed(1)}%   |   Risk: ${result.risk_level}`, 11, true);
+      // ── Forensic Findings & AI Consensus ─────────────────────────────────
+      y += 4;
+      addSectionTitle(result.pdf_meta ? '3. FORENSIC FINDINGS & DETECTION RATIONALE' : '2. FORENSIC FINDINGS & DETECTION RATIONALE');
+      (result.evidence || []).forEach((ev) => addText(`• ${ev}`, 9.2, false, [30, 41, 59], 6));
 
-    y += 8;
-    addLine('FILE PROVENANCE & INTEGRITY', 12, true, [88, 28, 135]);
-    addLine(`Filename: ${data.filename}`);
-    addLine(`Media Type: ${data.media_type}  |  MIME: ${result.provenance?.mime_type}  |  Size: ${result.provenance?.file_size_mb} MB`);
-    addLine(`SHA-256: ${result.provenance?.sha256}`);
-    if (result.provenance?.c2pa?.ai_disclosure_detected) {
-      addLine(`C2PA AI Provenance: ${result.provenance.c2pa.digital_source_type} (${(result.provenance.c2pa.detected_generators || []).join(', ')})`, 10, true, [126, 34, 206]);
+      if (result.ai_consensus?.reasoning) {
+        y += 4;
+        ensureSpace(56);
+        doc.setFillColor(245, 243, 255);
+        doc.setDrawColor(196, 181, 253);
+        const reasonLines = doc.splitTextToSize(result.ai_consensus.reasoning, contentW - 24);
+        const boxH = 26 + reasonLines.length * 12.5;
+        doc.roundedRect(margin, y, contentW, boxH, 4, 4, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(109, 40, 217);
+        doc.text(`MULTIMODAL AI REASONING (${result.ai_consensus.provider})`, margin + 10, y + 15);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(30, 41, 59);
+        doc.text(reasonLines, margin + 10, y + 29);
+        y += boxH + 10;
+      }
+
+      // ── Page 2+: Visual Proof (Uploaded Media + Heatmaps / Spectrogram) ──
+      const heatmaps = result.heatmaps || [];
+      const hasVisuals = heatmaps.length > 0 || Boolean(result.spectrogram_url);
+
+      if (hasVisuals) {
+        doc.addPage();
+        y = 44;
+        addSectionTitle('VISUAL & SPECTRAL FORENSIC PROOF (UPLOADED MEDIA vs. DETECTION)');
+
+        // Fetch and embed up to 2 Original vs Heatmap pairs
+        for (let i = 0; i < Math.min(2, heatmaps.length); i++) {
+          const hm = heatmaps[i];
+          const origUrl = hm.original ? `${API_BASE}/api/media${hm.original.replace('/static', '')}` : null;
+          const heatUrl = hm.heatmap ? `${API_BASE}/api/media${hm.heatmap.replace('/static', '')}` : null;
+          const [origImg, heatImg] = await Promise.all([
+            origUrl ? loadImageAsDataUrl(origUrl) : null,
+            heatUrl && heatUrl !== origUrl ? loadImageAsDataUrl(heatUrl) : null,
+          ]);
+
+          if (origImg && heatImg) {
+            const colW = (contentW - 14) / 2;
+            const imgH = Math.min(185, Math.round((colW * origImg.h) / Math.max(1, origImg.w)));
+            ensureSpace(imgH + 46);
+
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(8.5);
+            doc.setTextColor(71, 85, 105);
+            doc.text(`UPLOADED MEDIA (${hm.timestamp_str || 'Sample'})`, margin, y + 10);
+            doc.text(`DETECTION HEATMAP / SALIENCY (${(hm.fake_score * 100).toFixed(1)}% Risk)`, margin + colW + 14, y + 10);
+
+            doc.addImage(origImg.dataUrl, 'JPEG', margin, y + 16, colW, imgH);
+            doc.addImage(heatImg.dataUrl, 'JPEG', margin + colW + 14, y + 16, colW, imgH);
+            y += imgH + 28;
+          } else if (origImg || heatImg) {
+            const single = origImg || heatImg;
+            const maxW = contentW * 0.72;
+            const imgH = Math.min(220, Math.round((maxW * single.h) / Math.max(1, single.w)));
+            ensureSpace(imgH + 34);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(8.5);
+            doc.setTextColor(71, 85, 105);
+            doc.text(
+              `${data.media_type === 'document' ? 'SCANNED PDF PAGE' : 'FORENSIC FRAME'} (${hm.timestamp_str || 'Sample'}) — Risk: ${(hm.fake_score * 100).toFixed(1)}%`,
+              margin,
+              y + 10
+            );
+            doc.addImage(single.dataUrl, 'JPEG', margin, y + 16, maxW, imgH);
+            y += imgH + 28;
+          }
+        }
+
+        if (result.spectrogram_url) {
+          const specUrl = `${API_BASE}/api/media${result.spectrogram_url.replace('/static', '')}`;
+          const specImg = await loadImageAsDataUrl(specUrl);
+          if (specImg) {
+            const imgH = Math.min(240, Math.round((contentW * specImg.h) / Math.max(1, specImg.w)));
+            ensureSpace(imgH + 34);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(8.5);
+            doc.setTextColor(71, 85, 105);
+            doc.text('AUDIO MEL SPECTROGRAM & WAVEFORM ENERGY ENVELOPE', margin, y + 10);
+            doc.addImage(specImg.dataUrl, 'JPEG', margin, y + 16, contentW, imgH);
+            y += imgH + 24;
+          }
+        }
+      }
+
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        drawFooter(p, totalPages);
+      }
+
+      const cleanName = (data.filename || 'analysis').replace(/[^\w.-]+/g, '_');
+      doc.save(`SynthGuard_Report_${cleanName}.pdf`);
+    } finally {
+      setIsExporting(false);
     }
-
-    if (result.pdf_meta) {
-      y += 6;
-      addLine('PDF STRUCTURAL METADATA', 12, true, [88, 28, 135]);
-      addLine(`Pages: ${result.pdf_meta.page_count}  |  Incremental Revisions (%%EOF): ${result.pdf_meta.incremental_updates}`);
-      addLine(`Producer: ${result.pdf_meta.producer}  |  Creator: ${result.pdf_meta.creator}`);
-    }
-
-    y += 6;
-    addLine('FORENSIC EVIDENCE', 12, true, [88, 28, 135]);
-    (result.evidence || []).forEach((ev) => addLine(`• ${ev}`));
-
-    if (result.ai_consensus) {
-      y += 6;
-      addLine(`AI CONSENSUS (${result.ai_consensus.provider})`, 12, true, [88, 28, 135]);
-      addLine(result.ai_consensus.reasoning || 'No additional notes.');
-    }
-
-    y += 14;
-    addLine(`Architecture: ${result.model_name}`, 9, false, [100, 116, 139]);
-    addLine('SynthGuard • Lead Author: Ritik Gwala | Team: Kanishk Sharma, Devendra Baraniya, Chetan Rathore', 9, false, [100, 116, 139]);
-
-    const cleanName = (data.filename || 'analysis').replace(/[^\w.-]+/g, '_');
-    doc.save(`SynthGuard_Report_${cleanName}.pdf`);
   };
 
   if (error) return <div className="text-red-500 text-center mt-20">{error}</div>;
@@ -201,9 +418,10 @@ export default function Results() {
           <span className="text-xs text-[#8b949e]">Mode: {result.analysis_mode || data.analysis_mode || 'standard'}</span>
           <button
             onClick={handleDownloadPdfReport}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow transition-colors"
+            disabled={isExporting}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-white text-xs font-semibold shadow transition-colors"
           >
-            <Download className="w-4 h-4" /> Download Report (PDF)
+            <Download className="w-4 h-4" /> {isExporting ? 'Generating Report...' : 'Download Report (PDF)'}
           </button>
         </div>
       </div>

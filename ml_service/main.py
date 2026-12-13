@@ -696,8 +696,14 @@ async def analyze_document(
 
         page_jpegs = []
         heatmap_results = []
+        total_text_chars = 0
+        font_names = set()
         for idx in range(min(3, page_count)):
             page = doc[idx]
+            total_text_chars += len((page.get_text() or "").strip())
+            for f_info in page.get_fonts():
+                if len(f_info) > 3 and f_info[3]:
+                    font_names.add(str(f_info[3]))
             pix = page.get_pixmap(dpi=140)
             out_img = str(page_dir / f"page_{idx + 1}.jpg")
             pix.save(out_img)
@@ -719,6 +725,8 @@ async def analyze_document(
             "creation_date": creation_date or "Unknown",
             "mod_date": mod_date or "Unknown",
             "incremental_updates": eof_count,
+            "selectable_text_chars": total_text_chars,
+            "embedded_fonts_count": len(font_names),
             "editor_trace_detected": editor_hit,
         }
 
