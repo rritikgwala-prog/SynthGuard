@@ -8,7 +8,8 @@
 }
 
 body {
-  background-color: var(--color-secondary);
+  font-family: 'Sora', system-ui, sans-serif;
+  background-color: #060A12;
   color: #c9d1d9;
 }
 

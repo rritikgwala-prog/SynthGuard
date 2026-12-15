@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
+const Hero3D = lazy(() => import('../components/Hero3D'));
 import { Upload, Activity, Lock, Cpu, ShieldCheck, ShieldAlert, Radio } from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
@@ -19,28 +20,36 @@ export default function Dashboard() {
   return (
     <div className="space-y-12">
       {/* Hero Section */}
-      <section className="text-center mt-8">
-        <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-[#30363d] bg-[#161b22] text-xs text-[#8b949e] mb-6">
-          <Radio className={`w-3.5 h-3.5 ${mlOk ? 'text-green-400' : 'text-yellow-400'}`} />
-          <span>
-            {mlOk
-              ? `ML Engine Online (${health.ml_service.gpu})${health.ml_service.gemini_consensus_enabled ? ' • AI Consensus Active' : ''}`
-              : 'Connecting to SynthGuard ML Engine...'}
-          </span>
+      <section className="grid lg:grid-cols-2 gap-8 items-center mt-4">
+        <div>
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[#1c2a3a] bg-[#0a121d] text-xs text-[#6B7A8E] mb-6">
+            <Radio className={`w-3.5 h-3.5 ${mlOk ? 'text-[#7FE3FF]' : 'text-yellow-400'}`} />
+            <span>
+              {mlOk
+                ? `ML engine online (${health.ml_service.gpu})${health.ml_service.gemini_consensus_enabled ? ' · AI consensus on' : ''}`
+                : 'Connecting to the ML engine...'}
+            </span>
+          </div>
+          <h1 className="text-4xl sm:text-5xl font-semibold text-[#E7EDF5] mb-5 leading-[1.1] tracking-tight">
+            Check whether a video, voice or image is real before you trust it.
+          </h1>
+          <p className="text-lg text-[#8a98ab] max-w-xl mb-8 leading-relaxed">
+            Upload a file. SynthGuard scans its frames, audio and file credentials, then shows you exactly where it found signs of AI generation.
+          </p>
+          <Link
+            to="/analyze"
+            className="inline-flex items-center gap-2 bg-[#7FE3FF] text-[#060A12] px-7 py-3.5 rounded-full font-semibold hover:bg-[#a5ecff] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7FE3FF] transition-colors"
+          >
+            <Upload className="w-5 h-5" /> Analyze a file
+          </Link>
         </div>
-
-        <h1 className="text-5xl font-extrabold text-white mb-6 tracking-tight">
-          Detect Deepfakes <span className="text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-red-500">in Real-Time</span>
-        </h1>
-        <p className="text-xl text-[#8b949e] max-w-2xl mx-auto mb-10">
-          Multimodal forensic analysis for video and audio. Combines SigLIP + ViT ensembles, AASIST voice anti-spoofing, and C2PA Content Credentials.
-        </p>
-        <Link
-          to="/analyze"
-          className="inline-flex items-center gap-2 bg-white text-black px-8 py-4 rounded-full font-bold hover:bg-gray-200 transition-transform hover:scale-105 shadow-[0_0_30px_rgba(255,255,255,0.2)]"
-        >
-          <Upload className="w-5 h-5" /> Start Analysis
-        </Link>
+        <div className="relative h-[340px] sm:h-[460px] rounded-3xl border border-[#1c2a3a] bg-[radial-gradient(ellipse_at_center,#0c1a2b_0%,#060A12_70%)] overflow-hidden">
+          <Suspense fallback={null}><Hero3D className="absolute inset-0" /></Suspense>
+          <div className="absolute left-4 bottom-4 flex items-center gap-4 text-xs text-[#8a98ab]">
+            <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-full bg-[#7FE3FF] inline-block" /> Clean region</span>
+            <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-full bg-[#FF4D5E] inline-block" /> Flagged as synthetic</span>
+          </div>
+        </div>
       </section>
 
       {/* Live Stats Strip */}
