@@ -59,11 +59,36 @@ export default function SynthChatbot() {
           recent: /history|scan|recent/i.test(text) ? res.data.recent?.slice(0, 4) : null,
         },
       ]);
-    } catch {
-      setMessages(prev => [
-        ...prev,
-        { role: 'assistant', content: 'Server se connect nahi ho paya. Thodi der baad dubara try karein.' },
-      ]);
+    } catch (err) {
+      if (/history|scan|recent|last|verdict|stats/i.test(text)) {
+        try {
+          const [statsRes, histRes] = await Promise.all([
+            axios.get(`${API_BASE}/api/stats`, { timeout: 10000 }),
+            axios.get(`${API_BASE}/api/history?limit=5`, { timeout: 10000 }),
+          ]);
+          const st = statsRes.data || {};
+          const items = histRes.data || [];
+          const summary = items.length
+            ? items.map(r => `• ${r.filename} → ${r.verdict || r.status}${r.confidence != null ? ` (${r.confidence}%)` : ''}`).join('\n')
+            : 'Abhi koi scan history nahi hai.';
+          setMessages(prev => [
+            ...prev,
+            {
+              role: 'assistant',
+              content: `Total Scans: ${st.total ?? 0} | Flagged: ${st.flagged ?? 0} | Real: ${st.real ?? 0}\n\nRecent Scans:\n${summary}`,
+              recent: items.slice(0, 4),
+            },
+          ]);
+          return;
+        } catch {
+          // fall through to generic error
+        }
+      }
+      const msg =
+        err?.response?.status === 404
+          ? 'Chatbot backend abhi Render par deploy ho raha hai (2–3 min lagenge). Tab tak "Recent History" button use karein!'
+          : 'Server se connect nahi ho paya. Thodi der baad dubara try karein.';
+      setMessages(prev => [...prev, { role: 'assistant', content: msg }]);
     } finally {
       setLoading(false);
     }
@@ -94,7 +119,7 @@ export default function SynthChatbot() {
           </div>
 
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-sm">
+          <div className="flex-1 overflow-y-auto chat-scroll p-3 space-y-3 text-sm">
             {messages.map((m, i) => (
               <div key={i} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
                 <div
@@ -132,7 +157,7 @@ export default function SynthChatbot() {
           </div>
 
           {/* Quick Chips */}
-          <div className="px-3 py-1.5 border-t border-[#30363d]/60 flex gap-1.5 overflow-x-auto">
+          <div className="px-3 py-2 border-t border-[#30363d]/60 flex gap-1.5 overflow-x-auto no-scrollbar">
             {QUICK_PROMPTS.map((q) => (
               <button
                 key={q}
