@@ -43,7 +43,7 @@ export default function History() {
   if (loading) return <div className="text-center mt-20 text-[#8b949e]">Loading history...</div>;
 
   const filtered = history.filter(item => {
-    if (filter === 'flagged') return item.verdict === 'AI-GENERATED' || item.verdict === 'LIKELY_MANIPULATED';
+    if (filter === 'flagged') return item.verdict === 'AI-GENERATED' || item.verdict === 'LIKELY_MANIPULATED' || item.verdict === 'AI-EDITED';
     if (filter === 'real') return item.verdict === 'LIKELY_REAL';
     return true;
   });

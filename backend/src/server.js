@@ -146,6 +146,67 @@ app.get('/api/history', (req, res) => {
   res.json(dbService.getHistory(limit));
 });
 
+app.post('/api/chat', async (req, res) => {
+  const { message, history: chatHistory = [], currentAnalysisId } = req.body || {};
+  if (!message || typeof message !== 'string') {
+    return res.status(400).json({ error: 'Message is required' });
+  }
+
+  const stats = dbService.getStats();
+  const recent = dbService.getHistory(8).map(item => ({
+    id: item.id,
+    filename: item.filename,
+    media_type: item.media_type,
+    status: item.status,
+    verdict: item.verdict,
+    confidence: item.confidence,
+    fake_score: item.fake_score,
+    created_at: item.created_at,
+    reasoning: item.result_data?.ai_consensus?.reasoning || null,
+  }));
+
+  const activeScan = currentAnalysisId ? dbService.getAnalysis(currentAnalysisId) : null;
+  const systemPrompt = [
+    'You are SynthGuard Assistant, a fast, helpful, accurate digital forensics AI built into SynthGuard (created by Ritik Gwala & Indore Hackathon Team).',
+    'Reply in the same language/style as the user (Hinglish, Hindi, or English), concisely and clearly.',
+    `Live SynthGuard Stats: ${JSON.stringify(stats)}`,
+    `Recent Scan History (most recent first): ${JSON.stringify(recent)}`,
+    activeScan ? `Currently Viewed Scan: ${JSON.stringify({ id: activeScan.id, filename: activeScan.filename, verdict: activeScan.verdict, confidence: activeScan.confidence, evidence: activeScan.result_data?.evidence, ai_consensus: activeScan.result_data?.ai_consensus })}` : '',
+    'If the user asks for history or recent scans, summarize their actual scans cleanly with filenames, verdicts, and confidence.',
+    'Explain verdicts clearly: LIKELY_REAL (authentic), AI-EDITED (hybrid: real subject + AI background/style), LIKELY_MANIPULATED, UNCERTAIN (mixed signals), AI-GENERATED.'
+  ].filter(Boolean).join('\n');
+
+  const meshKey = (process.env.MESH_API_KEY || '').trim();
+  const baseUrl = (process.env.MESH_BASE_URL || 'https://api.meshapi.ai/v1').replace(/\/$/, '');
+  const model = (process.env.MESH_MODEL || 'google/gemini-3-flash-preview').trim();
+
+  if (meshKey) {
+    try {
+      const messages = [
+        { role: 'system', content: systemPrompt },
+        ...chatHistory.slice(-6).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content || '') })),
+        { role: 'user', content: message }
+      ];
+      const aiRes = await axios.post(
+        `${baseUrl}/chat/completions`,
+        { model, messages, temperature: 0.3, max_tokens: 450 },
+        { headers: { Authorization: `Bearer ${meshKey}` }, timeout: 20000 }
+      );
+      const reply = aiRes.data?.choices?.[0]?.message?.content?.trim();
+      if (reply) return res.json({ reply, recent });
+    } catch (err) {
+      console.warn('Chat Mesh API fallback:', err.message);
+    }
+  }
+
+  // Fast local fallback if API key is unavailable
+  const summaryLines = recent.slice(0, 5).map(r => `• ${r.filename} → ${r.verdict || r.status} (${r.confidence ?? '-'}%)`).join('\n');
+  res.json({
+    reply: `Total Scans: ${stats.total} | Flagged: ${stats.flagged} | Real: ${stats.real}\n\nRecent Scans:\n${summaryLines || 'No scans yet.'}`,
+    recent
+  });
+});
+
 app.get('/api/media/*', async (req, res) => {
   const mediaPath = req.params[0];
   try {

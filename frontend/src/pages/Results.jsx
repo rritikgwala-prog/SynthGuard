@@ -390,7 +390,7 @@ export default function Results() {
   }
 
   const result = data.result_data;
-  const isFake = result.verdict === 'AI-GENERATED' || result.verdict === 'LIKELY_MANIPULATED';
+  const isFake = result.verdict === 'AI-GENERATED' || result.verdict === 'LIKELY_MANIPULATED' || result.verdict === 'AI-EDITED';
   const isUncertain = result.verdict === 'UNCERTAIN';
 
   const cardTheme = isFake
@@ -481,6 +481,12 @@ export default function Results() {
                 <Sparkles className="w-4 h-4 text-purple-400" /> {result.ai_consensus.provider} Consensus
               </h3>
               <p className="text-sm text-[#c9d1d9] mb-2">{result.ai_consensus.reasoning}</p>
+              {result.ai_consensus.real_parts && (
+                <p className="text-xs text-green-400 mb-1"><span className="font-semibold">Real Regions:</span> {result.ai_consensus.real_parts}</p>
+              )}
+              {result.ai_consensus.ai_parts && (
+                <p className="text-xs text-red-400 mb-1"><span className="font-semibold">AI / Edited Regions:</span> {result.ai_consensus.ai_parts}</p>
+              )}
               <p className="text-xs text-[#8b949e]">
                 AI / Forgery Probability: {(result.ai_consensus.ai_probability * 100).toFixed(1)}% ({result.ai_consensus.verdict})
               </p>

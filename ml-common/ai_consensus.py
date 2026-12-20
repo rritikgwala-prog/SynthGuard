@@ -79,12 +79,17 @@ async def _call_mesh_chat(content_parts: list[dict], timeout: float = 40.0) -> d
             text = data["choices"][0]["message"]["content"]
             parsed = _extract_json(text)
             prob = float(parsed.get("ai_probability", 0.5))
-            return {
+            res = {
                 "provider": f"Mesh AI ({model})",
                 "ai_probability": max(0.0, min(1.0, prob)),
                 "verdict": parsed.get("verdict", "UNCERTAIN"),
                 "reasoning": parsed.get("reasoning", ""),
             }
+            if parsed.get("real_parts"):
+                res["real_parts"] = parsed["real_parts"]
+            if parsed.get("ai_parts"):
+                res["ai_parts"] = parsed["ai_parts"]
+            return res
     except Exception as e:
         logger.warning(f"Mesh AI consensus failed: {e}")
         return None
@@ -135,18 +140,17 @@ async def _call_gemini_vision(prompt: str, image_paths: list[str], mime: str = "
 
 
 _VISUAL_FORENSIC_PROMPT = (
-    "You are an expert digital media forensics analyst. Inspect carefully for BOTH:\n"
-    "1) Hyper-realistic AI-generated images/videos (Gemini/Imagen, Midjourney, FLUX, Sora, Veo, Runway, Kling), including static AI images converted into MP4.\n"
-    "2) Face-swap / lip-sync deepfakes.\n\n"
-    "Check these high-signal forensic cues:\n"
-    "- Small background text, shop signs, product packaging labels, or license plates (AI often renders illegible/warped glyphs).\n"
-    "- Hands, fingers, knuckles, and tool/utensil geometry (e.g. ladle, strainer, kettle spout, vehicle wheels/spokes).\n"
-    "- Background people's faces/eyes and repetitive textures (dirt, bricks, foliage).\n"
-    "- Subtle AI corner watermarks (e.g. 4-point Gemini/Imagen sparkle star) or synthetic HDR micro-contrast.\n"
-    "- Temporal physics/morphing across frames (if multiple frames).\n"
-    "NOTE: Do NOT confuse normal WhatsApp/Facebook video compression or low-light camera grain with AI if hands, small text, and object geometry are completely coherent.\n\n"
+    "You are an expert digital media forensics analyst. Inspect carefully for ALL THREE categories:\n"
+    "1) FULLY AI-GENERATED (score 0.80-1.0, AI_GENERATED): Synthetic scene/person (Veo, Sora, Gemini, Midjourney, FLUX).\n"
+    "2) HYBRID / AI-EDITED (score 0.48-0.75, AI_EDITED): Real human subject/face preserved, BUT background, studio lighting, "
+    "dramatic B&W grading, clothing, or skin texture was restyled/replaced by AI (e.g., Gemini image edit, Photoshop AI, Remini). "
+    "Clues: real skin pores/asymmetry combined with unnaturally clean studio gradient background, missing camera noise, or garbled watch/accessory text.\n"
+    "3) AUTHENTIC CAMERA PHOTO/VIDEO (score 0.0-0.25, LIKELY_REAL): Natural lighting, coherent background, real sensor grain.\n\n"
+    "Check: small text/signs/watch dials, hands/utensils, background faces, lighting consistency between subject and background, and corner watermarks.\n"
     "Respond ONLY in strict JSON: "
-    '{"ai_probability": <float 0.0 to 1.0>, "verdict": "<AI_GENERATED|LIKELY_REAL|UNCERTAIN>", '
+    '{"ai_probability": <float 0.0 to 1.0>, "verdict": "<AI_GENERATED|AI_EDITED|LIKELY_REAL|UNCERTAIN>", '
+    '"real_parts": "<short note on what looks real, or None>", '
+    '"ai_parts": "<short note on what looks AI-generated/edited, or None>", '
     '"reasoning": "<short 1-2 sentence forensic explanation>"}'
 )
 

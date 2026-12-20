@@ -4,6 +4,7 @@ import Dashboard from './pages/Dashboard';
 import Analyze from './pages/Analyze';
 import Results from './pages/Results';
 import History from './pages/History';
+import SynthChatbot from './components/SynthChatbot';
 
 function App() {
   return (
@@ -45,6 +46,7 @@ function App() {
         <footer className="border-t border-[#30363d] bg-[#0d1117] px-6 py-4 text-center text-xs text-[#8b949e]">
           SynthGuard • Lead Author: Ritik Gwala | Team: Kanishk Sharma, Devendra Baraniya, Chetan Rathore (Indore Hackathon)
         </footer>
+        <SynthChatbot />
       </div>
     </Router>
   );

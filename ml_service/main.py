@@ -76,8 +76,10 @@ def get_audio_detector():
     return _audio_detector
 
 
-def _compute_verdict(score: float, media_type: str = "video") -> tuple[str, str, float]:
+def _compute_verdict(score: float, media_type: str = "video", consensus_verdict: str = None) -> tuple[str, str, float]:
     score = max(0.0, min(1.0, float(score)))
+    if consensus_verdict == "AI_EDITED" and 0.35 <= score < 0.78:
+        return "AI-EDITED", "MEDIUM", round(max(score, 0.65) * 100, 1)
     high_thr = 0.70 if media_type == "audio" else 0.55
     med_thr = 0.52 if media_type == "audio" else 0.40
     low_thr = 0.38 if media_type == "audio" else 0.28
@@ -254,7 +256,11 @@ async def analyze_video(
         if c2pa_info.get("ai_disclosure_detected"):
             fused_score = max(fused_score, 0.96)
 
-        verdict, risk_level, confidence = _compute_verdict(fused_score, media_type="video")
+        verdict, risk_level, confidence = _compute_verdict(
+            fused_score,
+            media_type="video",
+            consensus_verdict=(ai_consensus or {}).get("verdict")
+        )
 
         # ── Real Saliency / Lightweight Edge Heatmap on top 3 frames ──────
         heatmap_results = []
@@ -617,12 +623,21 @@ async def analyze_image(
         if c2pa_info.get("ai_disclosure_detected"):
             fused_score = max(fused_score, 0.96)
 
-        verdict, risk_level, confidence = _compute_verdict(fused_score, media_type="video")
+        verdict, risk_level, confidence = _compute_verdict(
+            fused_score,
+            media_type="video",
+            consensus_verdict=(ai_consensus or {}).get("verdict")
+        )
 
         evidence = [
             f"Image resolution: {w}x{h} ({provenance.get('mime_type')})",
             f"Visual AI score: {fused_score * 100:.1f}%",
         ]
+        if ai_consensus:
+            if ai_consensus.get("real_parts"):
+                evidence.append(f"Real / Authentic regions: {ai_consensus['real_parts']}")
+            if ai_consensus.get("ai_parts"):
+                evidence.append(f"AI-Generated / Edited regions: {ai_consensus['ai_parts']}")
         if c2pa_info.get("ai_disclosure_detected"):
             gens = ", ".join(c2pa_info.get("detected_generators", [])) or "Verified C2PA/XMP AI source"
             evidence.insert(0, f"C2PA/XMP Content Credentials detected: {c2pa_info.get('digital_source_type')} ({gens})")
