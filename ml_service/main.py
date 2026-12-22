@@ -7,7 +7,7 @@ Endpoints:
   POST /ml/explain         - saliency / GradCAM on a single image frame
   GET  /health             - service health check
 """
-import sys, os, uuid, logging
+import sys, os, uuid, logging, re
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -37,17 +37,76 @@ for sub in ("", "uploads", "frames", "heatmaps", "spectrograms", "audio"):
 app = FastAPI(
     title="SynthGuard ML Service",
     description="Real-time deepfake & voice-clone detection ML backend",
-    version="2.0.0"
+    version="2.0.0",
+    docs_url=None if os.environ.get("RENDER", "").lower() == "true" or os.environ.get("CLOUD_LIGHTWEIGHT", "").lower() in ("1", "true", "yes") else "/docs",
+    redoc_url=None,
+    openapi_url=None if os.environ.get("RENDER", "").lower() == "true" or os.environ.get("CLOUD_LIGHTWEIGHT", "").lower() in ("1", "true", "yes") else "/openapi.json",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=["http://127.0.0.1:3001", "http://localhost:3001"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
-app.mount("/static", StaticFiles(directory=str(STORAGE_DIR)), name="static")
+# Mount only derived visualization dirs (never expose raw uploads/frames/audio)
+app.mount("/static/heatmaps", StaticFiles(directory=str(STORAGE_DIR / "heatmaps")), name="static_heatmaps")
+app.mount("/static/spectrograms", StaticFiles(directory=str(STORAGE_DIR / "spectrograms")), name="static_spectrograms")
+
+
+def _sanitize_upload_name(raw_name: str, fallback: str) -> str:
+    base = Path(str(raw_name or fallback).replace("\\", "/")).name
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]", "_", base).lstrip(".")
+    return (cleaned or fallback)[:120]
+
+
+async def _save_and_validate_upload(
+    file: UploadFile,
+    upload_path: Path,
+    expected_kind: str,
+) -> None:
+    """Stream upload with strict size cap and magic-byte validation to prevent OOM DoS & disguised payloads."""
+    max_mb = min(250, int(os.environ.get("MAX_FILE_SIZE_MB", 100 if is_cloud_lightweight() else 250)))
+    max_bytes = max_mb * 1024 * 1024
+    total = 0
+    try:
+        async with aiofiles.open(str(upload_path), "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(413, f"File exceeds maximum allowed size ({max_mb}MB).")
+                await f.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "Uploaded file is empty.")
+
+        from provenance import detect_mime_magic_only
+        mime = detect_mime_magic_only(str(upload_path))
+        ok = (
+            (expected_kind == "video" and mime.startswith("video/"))
+            or (expected_kind == "audio" and (mime.startswith("audio/") or mime == "video/mp4"))
+            or (expected_kind == "image" and mime.startswith("image/"))
+            or (expected_kind == "document" and mime == "application/pdf")
+        )
+        if not ok:
+            raise HTTPException(400, f"Invalid {expected_kind} file content (detected MIME: {mime}).")
+    except HTTPException:
+        if upload_path.exists():
+            try:
+                upload_path.unlink()
+            except Exception:
+                pass
+        raise
+    except Exception:
+        if upload_path.exists():
+            try:
+                upload_path.unlink()
+            except Exception:
+                pass
+        raise HTTPException(400, "Could not process uploaded file.")
 
 _video_detector = None
 _audio_detector = None
@@ -136,10 +195,9 @@ async def analyze_video(
     work_dir.mkdir(parents=True, exist_ok=True)
     heatmap_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(file.filename or "upload.mp4").name
+    safe_name = _sanitize_upload_name(file.filename, "upload.mp4")
     upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
-    async with aiofiles.open(str(upload_path), "wb") as f:
-        await f.write(await file.read())
+    await _save_and_validate_upload(file, upload_path, "video")
 
     try:
         from ffmpeg_utils import get_media_info, extract_frames, extract_audio
@@ -391,7 +449,7 @@ async def analyze_video(
         raise
     except Exception as e:
         logger.exception(f"Video analysis failed: {e}")
-        raise HTTPException(500, f"Video analysis error: {str(e)}")
+        raise HTTPException(500, "Video analysis failed due to an internal error.")
     finally:
         try:
             if upload_path.exists():
@@ -411,10 +469,9 @@ async def analyze_audio(
     audio_dir.mkdir(parents=True, exist_ok=True)
     spec_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(file.filename or "upload.wav").name
+    safe_name = _sanitize_upload_name(file.filename, "upload.wav")
     upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
-    async with aiofiles.open(str(upload_path), "wb") as f:
-        await f.write(await file.read())
+    await _save_and_validate_upload(file, upload_path, "audio")
 
     try:
         from ffmpeg_utils import extract_audio, get_media_info
@@ -517,9 +574,11 @@ async def analyze_audio(
             "evidence": evidence,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Audio analysis failed: {e}")
-        raise HTTPException(500, f"Audio analysis error: {str(e)}")
+        raise HTTPException(500, "Audio analysis failed due to an internal error.")
     finally:
         try:
             if upload_path.exists():
@@ -537,10 +596,9 @@ async def analyze_image(
     heatmap_dir = STORAGE_DIR / "heatmaps" / analysis_id
     heatmap_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(file.filename or "upload.jpg").name
+    safe_name = _sanitize_upload_name(file.filename, "upload.jpg")
     upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
-    async with aiofiles.open(str(upload_path), "wb") as f:
-        await f.write(await file.read())
+    await _save_and_validate_upload(file, upload_path, "image")
 
     try:
         import cv2
@@ -666,7 +724,7 @@ async def analyze_image(
         raise
     except Exception as e:
         logger.exception(f"Image analysis failed: {e}")
-        raise HTTPException(500, f"Image analysis error: {str(e)}")
+        raise HTTPException(500, "Image analysis failed due to an internal error.")
     finally:
         try:
             if upload_path.exists():
@@ -684,10 +742,9 @@ async def analyze_document(
     page_dir = STORAGE_DIR / "heatmaps" / analysis_id
     page_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(file.filename or "document.pdf").name
+    safe_name = _sanitize_upload_name(file.filename, "document.pdf")
     upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
-    async with aiofiles.open(str(upload_path), "wb") as f:
-        await f.write(await file.read())
+    await _save_and_validate_upload(file, upload_path, "document")
 
     try:
         import fitz  # PyMuPDF
@@ -794,7 +851,7 @@ async def analyze_document(
         raise
     except Exception as e:
         logger.exception(f"Document analysis failed: {e}")
-        raise HTTPException(500, f"Document analysis error: {str(e)}")
+        raise HTTPException(500, "Document analysis failed due to an internal error.")
     finally:
         try:
             if upload_path.exists():
@@ -809,10 +866,9 @@ async def explain_frame(file: UploadFile = File(...)):
     heatmap_dir = STORAGE_DIR / "heatmaps" / analysis_id
     heatmap_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(file.filename or "frame.jpg").name
+    safe_name = _sanitize_upload_name(file.filename, "frame.jpg")
     upload_path = STORAGE_DIR / "uploads" / f"{analysis_id}_{safe_name}"
-    async with aiofiles.open(str(upload_path), "wb") as f:
-        await f.write(await file.read())
+    await _save_and_validate_upload(file, upload_path, "image")
 
     try:
         import cv2
@@ -844,7 +900,8 @@ async def explain_frame(file: UploadFile = File(...)):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(500, str(e))
+        logger.exception(f"Explain frame failed: {e}")
+        raise HTTPException(500, "Frame explanation failed due to an internal error.")
     finally:
         try:
             if upload_path.exists():
@@ -856,4 +913,5 @@ async def explain_frame(file: UploadFile = File(...)):
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("ML_SERVICE_PORT", 8001))
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
+    host = os.environ.get("ML_SERVICE_HOST", "127.0.0.1")
+    uvicorn.run("main:app", host=host, port=port, reload=False)

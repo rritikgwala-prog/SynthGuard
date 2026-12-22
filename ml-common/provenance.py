@@ -52,6 +52,32 @@ def compute_sha256(file_path: str) -> str:
     return sha256.hexdigest()
 
 
+def detect_mime_magic_only(file_path: str) -> str:
+    """Detect MIME type strictly from file magic bytes (never trusts filename extension)."""
+    with open(file_path, "rb") as f:
+        header = f.read(32)
+
+    if header[:4] == b"RIFF" and len(header) >= 12:
+        if header[8:12] == b"WAVE":
+            return "audio/wav"
+        if header[8:12] == b"AVI ":
+            return "video/x-msvideo"
+        if header[8:12] == b"WEBP":
+            return "image/webp"
+
+    if len(header) >= 8 and header[4:8] == b"ftyp":
+        return "video/mp4"
+
+    if header[:2] in (b"\xff\xf1", b"\xff\xf9"):
+        return "audio/aac"
+
+    for sig, mime in MIME_SIGNATURES.items():
+        if header[4:4 + len(sig)] == sig or header[:len(sig)] == sig:
+            return mime
+
+    return "application/octet-stream"
+
+
 def detect_mime(file_path: str) -> str:
     with open(file_path, "rb") as f:
         header = f.read(32)
